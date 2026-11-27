@@ -1213,7 +1213,8 @@ describe('DesktopSurface: keys', () => {
   it("refuses a key the driver could not send to the app's key window, and says nothing was sent", async () => {
     const unconfirmed = failure('ACTION_FAILED', 'not_delivered', 'the window is not the key window', { cause: 'exact_window_focus_unconfirmed' });
     const { surface, fake, byTestId } = await launched({ snapshot: [renamed('macos/appkit-form', 'w-8032', 'w-mine')], press: [unconfirmed] });
-    await expect(surface.perform(byTestId('username'), { kind: 'press', key: 'Tab' }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/key window.*nothing was sent/) });
+    // A locator's press focused the control first, which reached the app: the step may have committed, though no key went.
+    await expect(surface.perform(byTestId('username'), { kind: 'press', key: 'Tab' }, operation())).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED', message: expect.stringMatching(/key window.*nothing was sent/) });
     await expect(surface.pressKey('Enter', operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
     expect(fake.of('press').map((call) => (call.args[0] as { combo: string; windowId: string }).combo)).toEqual(['tab', 'return']);
   });
@@ -1224,7 +1225,7 @@ describe('DesktopSurface: keys', () => {
     expect(inputs(fake)).toEqual(['focus', 'press return']);
     // The driver sends the key only while the control's own element still holds the app's focus, checked right before it goes.
     expect(last(fake, 'press')).toMatchObject({ windowId: 'w-mine', focusedRef: (last(fake, 'act') as { ref: string }).ref });
-    await expect(surface.perform(byTestId('sign-in'), { kind: 'press', key: 'Enter' }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    await expect(surface.perform(byTestId('sign-in'), { kind: 'press', key: 'Enter' }, operation())).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
     expect(fake.of('press')).toHaveLength(1);
   });
 
@@ -1279,7 +1280,7 @@ describe('DesktopSurface: keys', () => {
     const form = renamed('macos/sign-in-form', 'w-8321', 'w-mine');
     const swapped = JSON.parse(JSON.stringify(form).replace('"name":"Username"', '"name":"Search"').replace('"value":"username"', '"value":"search"')) as Answer;
     const { surface, fake, byTestId } = await launched({ snapshot: [form, form, swapped] });
-    await expect(surface.perform(byTestId('username'), { kind: 'press', key: 'Enter' }, operation())).rejects.toThrow(/did not keep keyboard focus/);
+    await expect(surface.perform(byTestId('username'), { kind: 'press', key: 'Enter' }, operation())).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED', message: expect.stringMatching(/did not keep keyboard focus/) });
     expect(fake.of('press')).toHaveLength(0);
   });
 
@@ -1299,7 +1300,7 @@ describe('DesktopSurface: keys', () => {
     const one = list('s2', [field('Item', '@s2:e1', 40, true)]);
     const { surface, fake } = await launched({ snapshot: [both, both, one] }, { observe: false });
     const observed = await surface.observe(operation(), undefined);
-    await expect(surface.perform(observed.root.children![1]!.ref, { kind: 'press', key: 'a' }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    await expect(surface.perform(observed.root.children![1]!.ref, { kind: 'press', key: 'a' }, operation())).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
     expect(fake.of('press')).toHaveLength(0);
   });
 
@@ -1308,7 +1309,7 @@ describe('DesktopSurface: keys', () => {
     const read = (snapshot: string, value: string, focusSecond: boolean) => list(snapshot, [field('Item', `@${snapshot}:e1`, 10, false, id(value)), field('Item', `@${snapshot}:e2`, 40, focusSecond, id(value))]);
     const { surface, fake } = await launched({ snapshot: [read('s1', 'Old', false), read('s1', 'Old', false), read('s2', 'New', true)] }, { observe: false, options: { headed: true } });
     const observed = await surface.observe(operation(), undefined);
-    await expect(surface.perform(observed.root.children![1]!.ref, { kind: 'press', key: 'a' }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    await expect(surface.perform(observed.root.children![1]!.ref, { kind: 'press', key: 'a' }, operation())).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
     expect(fake.of('press')).toHaveLength(0);
   });
 
@@ -1316,7 +1317,7 @@ describe('DesktopSurface: keys', () => {
     const read = (snapshot: string, name: string, focusSecond: boolean) => list(snapshot, [field(name, `@${snapshot}:e1`, 10, false), field(name, `@${snapshot}:e2`, 40, focusSecond)]);
     const { surface, fake } = await launched({ snapshot: [read('s1', 'Old', false), read('s1', 'Old', false), read('s2', 'New', true)] }, { observe: false });
     const observed = await surface.observe(operation(), undefined);
-    await expect(surface.perform(observed.root.children![1]!.ref, { kind: 'press', key: 'a' }, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+    await expect(surface.perform(observed.root.children![1]!.ref, { kind: 'press', key: 'a' }, operation())).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
     expect(fake.of('press')).toHaveLength(0);
   });
 
