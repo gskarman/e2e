@@ -240,6 +240,8 @@ export class DesktopSurface {
   private chosenWindow: string | undefined;
   /** A window the agent's own step opened while the test had one chosen, which the agent reads and acts in while it is open (see `follow`). */
   private followed: string | undefined;
+  /** The agent step `followed` and `agentSeen` belong to: another step starts from the chosen window again. */
+  private followStep: string | undefined;
   /** The windows the agent's newest read listed while a window was chosen; none before its first read, and after a read of the test's own. */
   private agentSeen: ReadonlySet<string> | undefined;
   /**
@@ -583,6 +585,7 @@ export class DesktopSurface {
     this.chosenWindow = id;
     this.followed = undefined;
     this.agentSeen = undefined;
+    this.followStep = undefined;
     // A point taken in the window read before is not in this one's coordinates: the next point action measures from the window now in use.
     this.pointWindow = undefined;
   }
@@ -593,15 +596,18 @@ export class DesktopSurface {
    * is chosen, the agent follows a window its own step opened (Preferences,
    * from a button it pressed): one its previous read did not list, that is
    * the app's key window now, and that is not a dialog macOS put over the app.
-   * It reads and acts there while that window is open. The test's own steps
-   * stay on the chosen window, and a read of the test's ends the following,
-   * so the next agent step starts from the chosen window again.
+   * It reads and acts there while that window is open, for the rest of that
+   * step: an operation's `agentStep` names the step, replayed from the cache
+   * too, where `origin` is the test's. The test's own steps stay on the
+   * chosen window, and the next agent step starts from it again.
    */
-  private follow(windows: readonly RawWindow[], origin: OperationContext['origin']): string | undefined {
-    if (this.chosenWindow === undefined || origin !== 'agent') {
+  private follow(windows: readonly RawWindow[], operation: Pick<OperationContext, 'agentStep'>): string | undefined {
+    const step = operation.agentStep;
+    if (this.chosenWindow === undefined || step === undefined || step !== this.followStep) {
       this.followed = undefined;
       this.agentSeen = undefined;
-      return this.chosenWindow;
+      this.followStep = step;
+      if (this.chosenWindow === undefined || step === undefined) return this.chosenWindow;
     }
     // A list that came back empty (the app quit) is no evidence of a window the agent opened next.
     if (windows.length === 0) return this.followed ?? this.chosenWindow;
@@ -616,7 +622,7 @@ export class DesktopSurface {
 
   /** The window `follow` answers for an operation, from the windows listed now. */
   private inUse(windows: readonly RawWindow[], operation: OperationContext): RawWindow | undefined {
-    const id = this.follow(windows, operation.origin);
+    const id = this.follow(windows, operation);
     return id === undefined ? byPreference(windows)[0] : windows.find((window) => window.id === id);
   }
 
@@ -764,6 +770,7 @@ export class DesktopSurface {
     this.chosenWindow = undefined;
     this.followed = undefined;
     this.agentSeen = undefined;
+    this.followStep = undefined;
     this.bindings.clear();
     this.ids.clear();
   }
@@ -829,7 +836,7 @@ export class DesktopSurface {
    */
   private async capture(operation: OperationContext, named: string | undefined | typeof IN_USE = IN_USE, forMask = false, whole = false): Promise<ProjectedScreen | undefined> {
     const windows = await this.ownWindows(operation, true);
-    const windowId = named === IN_USE ? this.follow(windows, operation.origin) : named;
+    const windowId = named === IN_USE ? this.follow(windows, operation) : named;
     const chosen = windowId !== undefined && windowId === this.chosenWindow;
     if (chosen && !windows.some((window) => window.id === windowId)) {
       this.unlessLocked();
