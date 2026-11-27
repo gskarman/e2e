@@ -18,7 +18,9 @@ export interface Desktop {
    * Reads and acts in this window from now on, rather than the focused one,
    * until the app quits: a panel or bubble that takes focus then cannot hide
    * the window the test is about. With no window, goes back to the focused
-   * one.
+   * one. An agent step still follows a window its own actions open and that
+   * takes focus (Preferences, from a button it pressed) while that window is
+   * open; the test's next step is back on this window.
    */
   useWindow(window?: DesktopWindow | string): Promise<void>;
   /**

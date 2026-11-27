@@ -230,6 +230,10 @@ export class DesktopSurface {
   private lifecycle: Promise<unknown> = Promise.resolve();
   /** The window a test chose with `desktop.useWindow`, which every read and command then uses until the app quits. */
   private chosenWindow: string | undefined;
+  /** A window the agent's own step opened while the test had one chosen, which the agent reads and acts in while it is open (see `follow`). */
+  private followed: string | undefined;
+  /** The windows the agent's newest read listed while a window was chosen; none before its first read, and after a read of the test's own. */
+  private agentSeen: ReadonlySet<string> | undefined;
   /**
    * The window of the newest screen handed to the harness, by observe or locate: the one a point is measured in, the
    * agent's as core hit-tests it, against the newest observation. `sheet` says whether a sheet held its focus then: one
@@ -548,8 +552,43 @@ export class DesktopSurface {
       if (!windows.some((window) => window.id === id)) throw notActionable(`the app has no window ${id}; desktop.windows() lists the ones it has`);
     }
     this.chosenWindow = id;
+    this.followed = undefined;
+    this.agentSeen = undefined;
     // A point taken in the window read before is not in this one's coordinates: the next point action measures from the window now in use.
     this.pointWindow = undefined;
+  }
+
+  /**
+   * The window a read or command with none named goes to: the one the test
+   * chose, else none, which reads the windows `byPreference`. While a window
+   * is chosen, the agent follows a window its own step opened (Preferences,
+   * from a button it pressed): one its previous read did not list, that is
+   * the app's key window now, and that is not a dialog macOS put over the app.
+   * It reads and acts there while that window is open. The test's own steps
+   * stay on the chosen window, and a read of the test's ends the following,
+   * so the next agent step starts from the chosen window again.
+   */
+  private follow(windows: readonly RawWindow[], origin: OperationContext['origin']): string | undefined {
+    if (this.chosenWindow === undefined || origin !== 'agent') {
+      this.followed = undefined;
+      this.agentSeen = undefined;
+      return this.chosenWindow;
+    }
+    // A list that came back empty (the app quit) is no evidence of a window the agent opened next.
+    if (windows.length === 0) return this.followed ?? this.chosenWindow;
+    const listed = new Set(windows.map((window) => window.id));
+    if (this.followed !== undefined && !listed.has(this.followed)) this.followed = undefined;
+    const seen = this.agentSeen;
+    this.agentSeen = listed;
+    const opened = seen === undefined ? undefined : windows.find((window) => !seen.has(window.id) && window.is_focused === true && window.system !== true && window.accessible !== false && window.minimized !== true);
+    if (opened !== undefined) this.followed = opened.id;
+    return this.followed ?? this.chosenWindow;
+  }
+
+  /** The window `follow` answers for an operation, from the windows listed now. */
+  private inUse(windows: readonly RawWindow[], operation: OperationContext): RawWindow | undefined {
+    const id = this.follow(windows, operation.origin);
+    return id === undefined ? byPreference(windows)[0] : windows.find((window) => window.id === id);
   }
 
   private chosenClosed(): EngineError {
@@ -694,6 +733,8 @@ export class DesktopSurface {
   private forget(): void {
     this.pointWindow = undefined;
     this.chosenWindow = undefined;
+    this.followed = undefined;
+    this.agentSeen = undefined;
     this.bindings.clear();
     this.ids.clear();
   }
@@ -757,8 +798,9 @@ export class DesktopSurface {
    * which could be read, or none listed while the screen is locked, are a
    * retryable `NODE_STALE`, so a locator reads again until its deadline.
    */
-  private async capture(operation: OperationContext, windowId = this.chosenWindow, forMask = false, whole = false): Promise<ProjectedScreen | undefined> {
+  private async capture(operation: OperationContext, named: string | undefined | typeof IN_USE = IN_USE, forMask = false, whole = false): Promise<ProjectedScreen | undefined> {
     const windows = await this.ownWindows(operation, true);
+    const windowId = named === IN_USE ? this.follow(windows, operation.origin) : named;
     const chosen = windowId !== undefined && windowId === this.chosenWindow;
     if (chosen && !windows.some((window) => window.id === windowId)) {
       this.unlessLocked();
@@ -854,11 +896,9 @@ export class DesktopSurface {
     }
   }
 
-  /** The window of the launched process a command reads or acts in: the one the test chose, else the first by `byPreference`. */
+  /** The window of the launched process a command reads or acts in: the one the test chose (or one the agent followed from it, see `follow`), else the first by `byPreference`. */
   private async ownWindow(operation: OperationContext): Promise<RawWindow | undefined> {
-    const windows = await this.ownWindows(operation);
-    if (this.chosenWindow !== undefined) return windows.find((window) => window.id === this.chosenWindow);
-    return byPreference(windows)[0];
+    return this.inUse(await this.ownWindows(operation), operation);
   }
 
   async observe(context: OperationContext, options: EngineObserveOptions | undefined): Promise<EngineSnapshot> {
@@ -903,7 +943,7 @@ export class DesktopSurface {
     }
     const operation = withDeadline(context);
     // A locator reads the whole window whatever `snapshot` says, as on the mobile engine: the interactive read leaves out static text.
-    const screen = await this.capture(operation, this.chosenWindow, false, true);
+    const screen = await this.capture(operation, IN_USE, false, true);
     if (screen === undefined) return [];
     const sink = this.attempt?.screen;
     if (sink !== undefined) {
@@ -937,7 +977,8 @@ export class DesktopSurface {
     const binding = this.bindings.get(ref.id);
     if (binding === undefined) throw new EngineError('NODE_STALE', `node ${ref.id} is not on the screen`, { retryable: true });
     // A node read before desktop.useWindow() chose another window is not on the screen in use: the harness locates it again there.
-    if (this.chosenWindow !== undefined && binding.windowId !== this.chosenWindow) {
+    // One in a window the agent followed from the chosen one is the agent's screen.
+    if (this.chosenWindow !== undefined && binding.windowId !== this.chosenWindow && (this.followed === undefined || binding.windowId !== this.followed)) {
       throw new EngineError('NODE_STALE', `node ${ref.id} is in another window than the one desktop.useWindow() chose`, { retryable: true });
     }
     return binding;
@@ -1668,6 +1709,9 @@ function pressTarget(binding: NodeBinding, kind: 'tap' | 'secondaryTap'): NodeBi
   if (binding.ref !== undefined && (takes(binding) || !CONTENT_ROLES.has(binding.role ?? ''))) return binding;
   return binding.around?.find(takes) ?? binding;
 }
+
+/** Stands for the window in use, as `follow` answers it, where a read names no window of its own. */
+const IN_USE = Symbol('the window in use');
 
 /** Whether a node takes a press of its own, as the driver's hit test judges an element under the pointer. */
 function pressable(binding: NodeBinding): boolean {
