@@ -43,7 +43,7 @@ import { call, DriverFailure, loadNativeDriver, translate, type DesktopDriver, t
 import { toCombo } from './keys.ts';
 import { abandon, alive, APP_FILE, checkBundle, inheritedEnv, killed, LAUNCH_POLL_MS, LAUNCH_TOKEN, OWNER_FILE, sleep, STATE_PREFIX, sweepStateDirectories } from './launch-ownership.ts';
 import { launchArgumentList } from './launch-arguments.ts';
-import { ROOT_ID, projectSnapshot, type NodeBinding, type ProjectedScreen, type RawSnapshot, type Rect } from './nodes.ts';
+import { ROOT_ID, locatable, projectSnapshot, type NodeBinding, type ProjectedScreen, type RawSnapshot, type Rect } from './nodes.ts';
 import type { DesktopPlatform, ResolvedDesktopOptions } from './options.ts';
 import { describeCapture, encodePng, windowImage } from './png.ts';
 import { AppState, installedApp, nativeStateHost, type OwnedBuild, type StateHost } from './state.ts';
@@ -923,7 +923,7 @@ export class DesktopSurface {
         { retryable: true },
       );
     }
-    const matches = resolveExpression(expression, [screen.root]);
+    const matches = resolveExpression(expression, [locatable(screen)]);
     this.pointWindow = pointIn(screen);
     await this.video.follow(this.pointWindow?.id, operation);
     this.remember(matches.flatMap((match) => screen.bindings.get(match.ref.id) ?? []));
