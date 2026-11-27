@@ -530,10 +530,10 @@ describe('AttemptBudget.capped', () => {
 });
 
 describe('LocatorEngine read contract', () => {
-  it('collapses stale reads to a zero-count sample so assertion polls re-resolve', async () => {
+  it('collapses stale reads to a zero-count sample marked stale so assertion polls re-resolve', async () => {
     const { engine } = makeEngine({ read: ['stale'] });
     const sample = await engine.tryRead(EXPRESSION, engine.reads(new Deadline(5_000)));
-    expect(sample).toEqual({ node: null, count: 0 });
+    expect(sample).toEqual({ node: null, count: 0, stale: true });
   });
 
   it('translates non-stale read failures', async () => {
@@ -542,6 +542,14 @@ describe('LocatorEngine read contract', () => {
       code: 'ENGINE_FAILURE',
       category: 'infrastructure',
     });
+  });
+
+  it('answers a resolve the engine found stale until the deadline as a stale sample, not a failure', async () => {
+    const { engine, calls } = makeEngine({ resolve: ['stale', 'stale', 'stale'] });
+    await expect(engine.tryRead(EXPRESSION, engine.reads(new Deadline(0)))).resolves.toEqual({ node: null, count: 0, stale: true });
+    expect(calls.resolve).toBeGreaterThan(0);
+    const failing = makeEngine({ resolve: ['failure'] });
+    await expect(failing.engine.tryRead(EXPRESSION, failing.engine.reads(new Deadline(5_000)))).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
   });
 
   it('direct read surfaces stale nodes as LOCATOR_NOT_FOUND', async () => {
@@ -813,6 +821,7 @@ describe('LocatorEngine retries a cross-realm driver failure', () => {
     await expect(engine.tryRead(EXPRESSION, engine.reads(new Deadline(0)))).resolves.toEqual({
       node: null,
       count: 0,
+      stale: true,
     });
   });
 
