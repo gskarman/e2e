@@ -87,18 +87,22 @@ pub(super) fn type_text(entry: &Entry, text: &str, physical: bool, deadline: Ins
             Some(start) => focused.as_ref() == Some(start),
             None => focused.is_some_and(|focused| windows::holds_focus(&focused, &window)),
         };
-        let forward = !physical || app.boolean("AXFrontmost") == Some(true);
-        if held && forward {
-            // The first key goes only to the field, read once more as the last read before it: the reads above wait on
-            // the app, and a handler that moved focus to another field of the window meanwhile would take the key.
-            if last.is_none() && focused_element().as_ref() != Some(&entry.element) {
-                return Err(Failure::refused(codes::ACTION_FAILED, "the field lost keyboard focus before typing began, so nothing was typed"));
-            }
-            sent_to.replace(Some((target, count)));
-            Ok(())
-        } else {
-            Err(Failure::refused(codes::ACTION_FAILED, "typing stopped: the field's window lost the keyboard to another window or app"))
+        let lost = || Failure::refused(codes::ACTION_FAILED, "typing stopped: the field's window lost the keyboard to another window or app");
+        if !held {
+            return Err(lost());
         }
+        // The first key goes only to the field, read once more: the reads above wait on the app, and a handler that moved
+        // focus to another field of the window meanwhile would take the key.
+        if last.is_none() && focused_element().as_ref() != Some(&entry.element) {
+            return Err(Failure::refused(codes::ACTION_FAILED, "the field lost keyboard focus before typing began, so nothing was typed"));
+        }
+        // A physical key goes to the frontmost app: read last, so a switch to another app while the app answered the
+        // reads above is caught.
+        if physical && app.boolean("AXFrontmost") != Some(true) {
+            return Err(lost());
+        }
+        sent_to.replace(Some((target, count)));
+        Ok(())
     };
     CURRENT.with(|current| match current.borrow().as_ref() {
         Some((run, _)) => input::type_text(text, route, run, deadline, &still),
