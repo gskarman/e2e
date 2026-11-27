@@ -64,6 +64,14 @@ const LATE_APP_POLL_MS = 100;
 /** How long a launch waits for its process, and then for the app's window to become readable, before it reports why it did not. */
 const LAUNCH_READY_MS = 10_000;
 
+/**
+ * How long an open in the foreground waits, once the window can be read, for
+ * the app to have a key window: an app coming forward takes the keyboard a
+ * moment after its window shows, and keys typed before then miss it. An app
+ * that names no key window by then is left as it is.
+ */
+const KEY_WINDOW_MS = 2_000;
+
 /** How far a swipe scrolls, in screens of the scrolled area, by its momentum: the web engine's strides, so a momentum means the same on every engine. */
 const SWIPE_PAGES = { slow: 0.75, none: 0.5, fast: 1.5 } as const;
 
@@ -500,7 +508,7 @@ export class DesktopSurface {
         if (stale) sawWindow = true;
       }
       // A window whose root the app did not answer for is there but not readable yet, which is what this wait is for.
-      if (screen !== undefined && !screen.rootUnread) return;
+      if (screen !== undefined && !screen.rootUnread) return await this.keyWindow(operation, deadline);
       if (screen !== undefined) sawWindow = true;
       else if (read) listedNone = true;
       // An app that quit (or crashed) on its own never shows a window.
@@ -533,6 +541,27 @@ export class DesktopSurface {
       `${this.appName ?? 'the app'} launched, but its window cannot be read through accessibility${timedOut ? ' (a read ran out of time)' : ''}. The window may be off screen`,
       { retryable: false },
     );
+  }
+
+  /**
+   * After a launch in the foreground, waits up to `KEY_WINDOW_MS` (and never
+   * past `deadline`) until a window of the app, not a dialog macOS put over
+   * it, is its key window: with `headed` the keys of the test's first
+   * `pressSequentially` go through the real keyboard, and keys typed while
+   * the app is still coming forward could miss it. In the background the
+   * app's keys go to its own event queue, which the driver sends only while
+   * the window is key, so there is nothing to wait for. Never fails the open:
+   * an app that names no key window is read as it is.
+   */
+  private async keyWindow(operation: OperationContext, deadline: number): Promise<void> {
+    if (!this.foreground) return;
+    const until = Math.min(deadline, Date.now() + KEY_WINDOW_MS);
+    while (Date.now() < until) {
+      if (operation.signal.aborted) throw new EngineError('CANCELLED', `opening ${this.appName ?? 'the app'} was cancelled`, { retryable: false });
+      const windows = await this.ownWindows(withDeadline({ ...operation, timeoutMs: Math.max(until - Date.now(), 0) })).catch(() => []);
+      if (windows.some((window) => window.is_focused === true && window.system !== true)) return;
+      await sleep(Math.min(LAUNCH_POLL_MS, Math.max(until - Date.now(), 0)), operation.signal);
+    }
   }
 
   /** The windows of the app the engine launched, for the `desktop` fixture; none while it is not running. */
