@@ -203,6 +203,16 @@ pub fn list(pid: i32) -> Outcome<Vec<WindowInfo>> {
         Err(ax::AX_CANNOT_COMPLETE) => return Err(unanswered()),
         Err(_) => None,
     };
+    // The window a focused sheet or alert sits on, read once for every window below and under the same rule: a sheet
+    // whose parent the app did not say in time would leave its window unfocused too.
+    let sheet_parent = match &focused {
+        Some(focused) => match focused.attribute("AXParent") {
+            Ok(value) => value.element().cloned(),
+            Err(ax::AX_CANNOT_COMPLETE) => return Err(unanswered()),
+            Err(_) => None,
+        },
+        None => None,
+    };
     let server: Vec<ServerWindow> = server_windows().into_iter().filter(|window| window.pid == pid).collect();
     let mut out = Vec::new();
     let mut listed = Vec::new();
@@ -235,13 +245,15 @@ pub fn list(pid: i32) -> Outcome<Vec<WindowInfo>> {
             (Some(ax::Value::Point(x, y)), Some(ax::Value::Size(width, height))) => Some(Rect { x: *x, y: *y, width: *width, height: *height }),
             _ => None,
         };
+        // Focus is in a sheet or an alert on this window, as `holds_focus` reads it.
+        let in_sheet = focused.as_ref() != Some(element) && sheet_parent.as_ref() == Some(element);
         listed.push(id);
         out.push(WindowInfo {
             id: id.to_string(),
             title: title.or_else(|| entry.and_then(|window| window.title.clone())),
-            is_focused: focused.as_ref().is_some_and(|focused| holds_focus(focused, element)),
-            sheet_focused: focused.as_ref().is_some_and(|focused| focused != element && holds_focus(focused, element)),
-            sheet_id: focused.as_ref().filter(|focused| *focused != element && holds_focus(focused, element)).map(Element::sheet_key),
+            is_focused: focused.as_ref() == Some(element) || in_sheet,
+            sheet_focused: in_sheet,
+            sheet_id: focused.as_ref().filter(|_| in_sheet).map(Element::sheet_key),
             is_main: values[5].as_ref().and_then(|value| value.boolean()).unwrap_or(false),
             visible: entry.is_some_and(|window| window.onscreen),
             accessible: true,
