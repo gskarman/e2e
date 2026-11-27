@@ -16,7 +16,7 @@ import {
 import { isValueControl } from '@e2e-dev/core/lib/internal/roles';
 import { pollReads, type ReadWindow } from '@e2e-dev/core/lib/internal/time';
 import { SampleHistory } from '@e2e-dev/core/lib/expect/samples';
-import { attributeOf, denySecureRead, isNodeVisible, isStaleRead } from '@e2e-dev/core/lib/locator/engine';
+import { attributeOf, denySecureRead, isNodeVisible, isStaleRead, staleCause, staleReason } from '@e2e-dev/core/lib/locator/engine';
 import { canonicalRole, describeExpression } from '@e2e-dev/core/lib/locator/expression';
 import type { LocatorInternals } from '@e2e-dev/core/lib/locator/screen';
 import type {
@@ -45,6 +45,8 @@ interface Sample {
    * evaluated, negated or not: a node a race superseded is not a gone one.
    */
   readonly stale?: boolean;
+  /** The engine's failure that made the sample `stale`: why it could not read. */
+  readonly staleCause?: unknown;
 }
 
 interface MatcherSpec {
@@ -193,8 +195,9 @@ class AsyncExpectationImpl implements AsyncExpectation {
     await this.internals.context.steps.run('assertion', api, this.label, async () => {
       const deadline = engine.deadline(timeout ?? engine.assertionTimeout);
       let lastSample: Sample | undefined;
-      // Whether the newest read found the screen changing under it, after `lastSample` or with none before it.
-      let unread = false;
+      // The engine's failure for the newest read when it could not read, after `lastSample` or with none before it.
+      let unread: { readonly cause: unknown } | undefined;
+      const reasonOf = (cause: unknown): string => engine.redact(staleReason(cause) ?? 'the screen changed under the read');
       const samples = new SampleHistory('expect', (text) => engine.redact(text));
       await samples.record(engine, () =>
         pollReads({
@@ -206,10 +209,10 @@ class AsyncExpectationImpl implements AsyncExpectation {
             const sample = await this.sample(spec, reads).catch((error: unknown) => {
               throw labelAmbiguous(error, this.message);
             });
-            // A read the screen changed under says nothing about the node: the failure reports the last one that did.
-            unread = sample.stale === true && spec.measuresViewport !== true;
-            if (unread) {
-              samples.add('not read: the screen changed under the read');
+            // A read the engine could not make says nothing about the node: the failure reports the last one that did, and why the newest could not.
+            unread = sample.stale === true ? { cause: sample.staleCause } : undefined;
+            if (unread !== undefined) {
+              samples.add(`not read: ${reasonOf(unread.cause)}`);
               return undefined;
             }
             lastSample = sample;
@@ -223,12 +226,9 @@ class AsyncExpectationImpl implements AsyncExpectation {
           onTimeout: (cause) => {
             const expected = `${this.negated ? 'not ' : ''}${spec.describeExpected}`;
             const last = lastSample ?? { count: 0, node: null, nodes: [] };
-            const observed =
-              lastSample === undefined && unread
-                ? 'no read: the screen changed under every read until the deadline'
-                : unread
-                  ? `${spec.observed(last)}, then a screen that changed under every read until the deadline`
-                  : spec.observed(last);
+            const notRead = unread === undefined ? undefined : `no read until the deadline: ${reasonOf(unread.cause)}`;
+            const observed = notRead === undefined ? spec.observed(last) : lastSample === undefined ? notRead : `${spec.observed(last)}, then ${notRead}`;
+            const reason = cause ?? unread?.cause;
             return new TestError(
               'ASSERTION_FAILED',
               [
@@ -240,7 +240,7 @@ class AsyncExpectationImpl implements AsyncExpectation {
               {
                 // The same facts, one per field, for a reporter that lays them out.
                 details: { locator: this.label, expected, observed, matches: last.count },
-                ...(cause === undefined ? {} : { cause }),
+                ...(reason === undefined ? {} : { cause: reason }),
               },
             );
           },
@@ -264,12 +264,12 @@ class AsyncExpectationImpl implements AsyncExpectation {
   private async sample(spec: MatcherSpec, reads: ReadWindow): Promise<Sample> {
     const { engine } = this.internals.context;
     if (spec.measuresViewport === true) {
-      const { node, count, stale, intersection } = await engine.readViewport(this.internals.expression, reads);
-      return { count, node, nodes: [], stale, ...(intersection === undefined ? {} : { intersection }) };
+      const { node, count, stale, cause, intersection } = await engine.readViewport(this.internals.expression, reads);
+      return { count, node, nodes: [], stale, ...(stale ? { staleCause: cause } : {}), ...(intersection === undefined ? {} : { intersection }) };
     }
     // A set the engine found stale until the deadline is no count of it: the poll samples again, and times out on its own failure.
     const staleSet = (cause: unknown): Sample => {
-      if (isStaleRead(cause)) return { count: 0, node: null, nodes: [], stale: true };
+      if (isStaleRead(cause)) return { count: 0, node: null, nodes: [], stale: true, staleCause: staleCause(cause) };
       throw cause;
     };
     if (spec.wholeSet === 'read') {
@@ -289,8 +289,8 @@ class AsyncExpectationImpl implements AsyncExpectation {
       }
     }
     const missingFrame = spec.evaluableWithoutNode === true ? 'empty' : 'wait';
-    const { node, count, stale } = await engine.tryRead(this.internals.expression, reads, missingFrame);
-    return { count, node, nodes: [], ...(stale ? { stale } : {}) };
+    const { node, count, stale, cause } = await engine.tryRead(this.internals.expression, reads, missingFrame);
+    return { count, node, nodes: [], ...(stale ? { stale, staleCause: cause } : {}) };
   }
 
   /** A state matcher; its Playwright flag set to `false` expects the opposite state. */
@@ -436,8 +436,7 @@ class AsyncExpectationImpl implements AsyncExpectation {
         },
         describeExpected:
           minimum === undefined ? 'inside the viewport' : `at least ${minimum} of its box inside the viewport`,
-        observed: ({ node, stale, intersection }) => {
-          if (stale === true) return 'a node that went stale before it was measured';
+        observed: ({ node, intersection }) => {
           if (node === null || intersection === undefined) return 'no node';
           if (!intersection.intersects) return 'outside the viewport';
           return intersection.ratio === undefined
